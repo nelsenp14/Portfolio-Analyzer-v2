@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Portfolio Analyzer</title>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/recharts@2.10.3/umd/Recharts.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Poppins',sans-serif;background:#0a0e1a;color:#e2e8f0;min-height:100vh}
+::-webkit-scrollbar{width:5px;height:5px}::-webkit-scrollbar-track{background:#0a0e1a}::-webkit-scrollbar-thumb{background:#1e2d4a;border-radius:3px}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const {useState,useCallback,useRef,useMemo,useEffect}=React;
+const {PieChart,Pie,Cell,Tooltip,ResponsiveContainer,AreaChart,Area,XAxis,YAxis,CartesianGrid}=Recharts;
+
+const INIT=[
+  {id:1,ticker:"AAPL",shares:"10",avgCost:"150.00"},
+  {id:2,ticker:"MSFT",shares:"8",avgCost:"280.00"},
+  {id:3,ticker:"SPY",shares:"20",avgCost:"380.00"},
+];
+
+function cleanTicker(t){return(t||"").replace(/-\d+$/,"").toUpperCase().trim();}
+
+async function callAI(messages,system,mode="fast"){
+  const r=await fetch("/api/ai",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages,system,mode})});
+  const d=await r.json();
+  if(!r.ok)throw new Error(d.error||"API error");
+  const texts=(d.content||[]).filter(b=>b.type==="text").map(b=>b.text);
+  return{text:texts.join(""),remaining:d.remaining};
+}
+
+function pj(raw){
+  const c=raw.replace(/```json|```/g,"").trim();
+  const a=c.indexOf("["),b=c.lastIndexOf("]"),a2=c.indexOf("{"),b2=c.lastIndexOf("}");
+  if(a>-1&&b>a)return JSON.parse(c.slice(a,b+1));
+  if(a2>-1&&b2>a2)return JSON.parse(c.slice(a2,b2+1));
+  throw new Error("No JSON");
+}
+
+const AC={BUY:"#22c55e",ADD:"#22c55e",HOLD:"#64748b",TRIM:"#f59e0b",SELL:"#ef4444"};
+const CLR=["#3b82f6","#8b5cf6","#22c55e","#f59e0b","#ef4444","#06b6d4","#ec4899","#f97316","#14b8a6","#a78bfa","#fb923c","#34d399","#f472b6","#60a5fa","#fbbf24","#4ade80","#c084fc","#38bdf8","#fb7185","#a3e635"];
+const SPROMPT=`Sector MUST be: Technology, Healthcare, Financials, Consumer Discretionary, Communication Services, Industrials, Energy, Materials, Utilities, Real Estate, Consumer Staples, Broad Market, Dividend Equity, Commodities, or Cryptocurrency. NEVER "N/A"/"Various"/null.`;
+
+const cd={background:"#0f172a",border:"1px solid #1e293b",borderRadius:10,padding:16};
+const tg=(bg,co)=>({display:"inline-block",padding:"2px 8px",borderRadius:4,fontSize:10,fontWeight:500,background:bg,color:co});
+const ip={background:"#0f172a",border:"1px solid #1e3a5f",color:"#e2e8f0",padding:"6px 10px",borderRadius:5,fontFamily:"inherit",fontSize:12,outline:"none",width:"100%"};
+const bn=on=>({border:"none",borderRadius:7,padding:"9px 18px",fontFamily:"inherit",fontSize:11,fontWeight:600,cursor:on?"pointer":"not-allowed",background:on?"#1d4ed8":"#1e3a5f",color:on?"#fff":"#475569"});
+const gh=on=>({border:"1px solid #1e3a5f",borderRadius:7,padding:"9px 18px",fontFamily:"inherit",fontSize:11,fontWeight:600,cursor:on?"pointer":"not-allowed",background:"#0f172a",color:on?"#94a3b8":"#475569"});
+const hd={textAlign:"left",fontSize:10,fontWeight:600,letterSpacing:".06em",textTransform:"uppercase",color:"#fff",padding:"8px",borderBottom:"1px solid #1e293b"};
+const ce={padding:"8px",borderBottom:"1px solid #111827",fontSize:12};
+const ttl={fontSize:16,fontWeight:600,color:"#fff"};
+const sb={fontSize:11,color:"#94a3b8",marginTop:3};
+const lb={fontSize:9,color:"#94a3b8",letterSpacing:".08em",textTransform:"uppercase",marginBottom:4,fontWeight:500};
+const vl=c=>({fontSize:20,fontWeight:600,color:c});
+const sl={background:"#0f172a",border:"1px solid #1e3a5f",color:"#e2e8f0",padding:"6px 10px",borderRadius:5,fontSize:12,outline:"none",cursor:"pointer"};
+const fl={fontSize:10,color:"#fff",marginBottom:3,fontWeight:600};
+
+function PT({active,payload}){
+  if(!active||!payload?.[0])return null;const d=payload[0].payload;
+  return <div style={{background:"#1e293b",border:"1px solid #334155",borderRadius:8,padding:"8px 12px",fontSize:12}}><div style={{color:"#fff",fontWeight:600}}>{d.name}</div><div style={{color:"#94a3b8"}}>${d.value.toLocaleString()} ({d.pct}%)</div></div>;
+}
+
+function App(){
+  const[holdings,setHoldings]=useState(INIT);
+  const[enriched,setEnriched]=useState({});
+  const[recs,setRecs]=useState(null);
+  const[rebal,setRebal]=useState(null);
+  const[loading,setLoading]=useState({});
+  const[tab,setTab]=useState("portfolio");
+  const[cash,setCash]=useState("0");
+  const[status,setStatus]=useState("");
+  const[error,setError]=useState("");
+  const[fetching,setFetching]=useState({});
+  const[progress,setProgress]=useState({done:0,total:0});
+  const[pieMode,setPieMode]=useState("ticker");
+  const[calcMonthly,setCalcMonthly]=useState("500");
+  const[calcYears,setCalcYears]=useState("10");
+  const[calcReturn,setCalcReturn]=useState("10");
+  const[chatMsgs,setChatMsgs]=useState([]);
+  const[chatInput,setChatInput]=useState("");
+  const[chatLoading,setChatLoading]=useState(false);
+  const[remaining,setRemaining]=useState(null);
+  const chatEnd=useRef(null);
+  const nid=useRef(4);
+  const eRef=useRef({});
+
+  useEffect(()=>{chatEnd.current?.scrollIntoView({behavior:"smooth"});},[chatMsgs]);
+
+  const validH=holdings.filter(h=>h.ticker.trim()&&parseFloat(h.shares)>0&&parseFloat(h.avgCost)>0);
+
+  const doFast=async(msgs,sys)=>{const r=await callAI(msgs,sys,"fast");if(r.remaining!=null)setRemaining(r.remaining);return r.text;};
+  const doSearch=async(msgs,sys)=>{const r=await callAI(msgs,sys,"search");if(r.remaining!=null)setRemaining(r.remaining);return r.text;};
+
+  const computed=useMemo(()=>{
+    let tv=0,tc=0,di=0;
+    const pos=validH.map(h=>{const tk=cleanTicker(h.ticker),e=enriched[tk]||{};const price=e.currentPrice||parseFloat(h.avgCost),shares=parseFloat(h.shares),ac=parseFloat(h.avgCost);const v=price*shares,cost=ac*shares,div=(e.annualDividendPerShare||0)*shares;tv+=v;tc+=cost;di+=div;return{...h,...e,ticker:tk,price,shares,avgCost:ac,value:v,cost,divIncome:div};});
+    return{pos,tv,tc,di,dy:tv>0?(di/tv)*100:0};
+  },[validH,enriched]);
+  const{pos,tv,tc,di,dy}=computed;
+
+  const sc=useMemo(()=>{
+    if(!tv||!pos.length)return null;
+    const w=pos.map(p=>p.value/tv),wb=w.reduce((s,wi,i)=>s+wi*(pos[i].beta||1),0);
+    const t3=[...w].sort((a,b)=>b-a).slice(0,3).reduce((s,x)=>s+x,0);
+    const cr=pos.filter(p=>p.assetType==="Crypto").reduce((s,p)=>s+p.value/tv,0);
+    const vr=(wb*0.165)/Math.sqrt(252)*2.326;
+    const c=(v,mx)=>Math.min(20,Math.max(0,v*20/mx));
+    const s1=c(wb,2.5),s2=Math.min(20,Math.max(0,(t3-0.1)/0.7*20)),s3=c(cr,0.5),s4=Math.min(20,Math.max(0,(30-pos.length)/29*20)),s5=c(vr,0.05);
+    return{total:s1+s2+s3+s4+s5,s1,s2,s3,s4,s5,wb,top3:t3,crypto:cr,n:pos.length};
+  },[pos,tv]);
+
+  const scColor=sc?(sc.total<30?"#22c55e":sc.total<50?"#f59e0b":sc.total<70?"#f97316":"#ef4444"):"#64748b";
+  const scLabel=sc?(sc.total<20?"CONSERVATIVE":sc.total<35?"MOD-CONSERVATIVE":sc.total<50?"MODERATE":sc.total<65?"AGGRESSIVE":"SPECULATIVE"):"—";
+  const hasData=Object.keys(enriched).length>0;
+  const isBusy=loading.fetch||loading.live;
+
+  const pieDataT=pos.map((p,i)=>({name:p.ticker,value:Math.round(p.value),pct:tv?((p.value/tv)*100).toFixed(1):"0",color:CLR[i%CLR.length]})).sort((a,b)=>b.value-a.value);
+  const pieDataS=useMemo(()=>{const m={};pos.forEach(p=>{const s=p.sector||"Uncategorized";m[s]=(m[s]||0)+p.value;});return Object.entries(m).map(([n,v],i)=>({name:n,value:Math.round(v),pct:tv?((v/tv)*100).toFixed(1):"0",color:CLR[i%CLR.length]})).sort((a,b)=>b.value-a.value);},[pos,tv]);
+  const pieData=pieMode==="ticker"?pieDataT:pieDataS;
+
+  const startVal=tv>0?tv:validH.reduce((s,h)=>s+(parseFloat(h.shares)||0)*(parseFloat(h.avgCost)||0),0);
+  const cA=parseFloat(calcReturn)||0,cM=parseFloat(calcMonthly)||0,cY=parseInt(calcYears)||5;
+  const proj=useMemo(()=>{
+    if(startVal<=0)return null;const mr=Math.pow(1+cA/100,1/12)-1,months=cY*12;
+    const data=[{month:0,label:"Now",portfolio:Math.round(startVal),contributed:Math.round(startVal),gains:0}];
+    let pv=startVal,cum=startVal;
+    for(let m=1;m<=months;m++){pv=pv*(1+mr)+cM;cum+=cM;const yr=Math.floor(m/12),mo=m%12;data.push({month:m,label:mo===0?`Year ${yr}`:(m%6===0?`${yr}y${mo}m`:""),portfolio:Math.round(pv),contributed:Math.round(cum),gains:Math.round(pv-cum)});}
+    return{data,final:data[data.length-1]};
+  },[startVal,cA,cM,cY]);
+
+  // ─── Data ───
+  const quickLoad=useCallback(async()=>{
+    if(!validH.length)return;setLoading(l=>({...l,fetch:true}));setError("");
+    const tickers=[...new Set(validH.map(h=>cleanTicker(h.ticker)))];
+    setStatus(`⚡ Loading ${tickers.length} tickers...`);
+    try{const raw=await doFast([{role:"user",content:`Market data JSON: ${tickers.join(", ")}. {"TICKER":{"currentPrice":number,"dividendYield":number,"annualDividendPerShare":number,"sector":"string","assetType":"Equity"|"ETF"|"Crypto","beta":number,"companyName":"string","marketCap":"string"}} ${SPROMPT} JSON ONLY.`}],"ONLY valid JSON.");
+      const p=pj(raw);eRef.current={...eRef.current,...p};setEnriched(prev=>({...prev,...p}));
+      setStatus(`⚡ Loaded ${Object.keys(p).length}`);setTimeout(()=>setStatus(""),3000);
+    }catch(e){setError(e.message);setStatus("");}
+    setLoading(l=>({...l,fetch:false}));
+  },[validH.length]);
+
+  const liveOne=useCallback(async tk=>{
+    setFetching(f=>({...f,[tk]:true}));
+    try{const raw=await doSearch([{role:"user",content:`${tk} price,dividendYield,annualDividendPerShare,sector,assetType,beta,companyName,marketCap. ${SPROMPT} JSON:{"${tk}":{...}}`}],"ONLY JSON.");
+      const p=pj(raw);eRef.current={...eRef.current,...p};setEnriched(prev=>({...prev,...p}));
+    }catch(e){console.error(tk,e);}
+    setFetching(f=>{const n={...f};delete n[tk];return n;});
+  },[]);
+
+  const liveAll=useCallback(async()=>{
+    if(!validH.length)return;setLoading(l=>({...l,live:true}));setError("");
+    const tickers=[...new Set(validH.map(h=>cleanTicker(h.ticker)))];setProgress({done:0,total:tickers.length});setStatus("Live refreshing...");let done=0;
+    await Promise.all(tickers.map(async tk=>{await liveOne(tk);done++;setProgress(p=>({...p,done}));setStatus(`${done}/${tickers.length}`);}));
+    setStatus("✓ Done");setTimeout(()=>setStatus(""),3000);setLoading(l=>({...l,live:false}));setProgress({done:0,total:0});
+  },[validH,liveOne]);
+
+  const genRecs=useCallback(async()=>{
+    if(!pos.length||!tv)return;setLoading(l=>({...l,recs:true}));setStatus("Generating...");setError("");
+    try{const raw=await doFast([{role:"user",content:`Analyze: $${tv.toFixed(0)}, risk=${sc?.total.toFixed(1)}/100, β=${sc?.wb.toFixed(2)}, crypto=${((sc?.crypto||0)*100).toFixed(1)}%, yield=${dy.toFixed(2)}%\n${JSON.stringify(pos.map(p=>({t:p.ticker,v:p.value.toFixed(0),w:((p.value/tv)*100).toFixed(1)+"%",s:p.sector,ty:p.assetType,b:p.beta,gl:((p.price-p.avgCost)/p.avgCost*100).toFixed(1)+"%"})))}\nJSON:[{"ticker":"X"|"PORTFOLIO","action":"BUY"|"SELL"|"HOLD"|"TRIM"|"ADD","priority":"HIGH"|"MEDIUM"|"LOW","headline":"short","reasoning":"2-3 sentences","suggestedAction":"step"}] Per-position+3-4 PORTFOLIO. JSON ONLY.`}],"JSON array only.");
+      setRecs(pj(raw));setStatus("");
+    }catch(e){setError(e.message);setStatus("");}
+    setLoading(l=>({...l,recs:false}));
+  },[pos,tv,sc,dy]);
+
+  const rebalPool=tv+(parseFloat(cash)||0);
+  const genRebal=useCallback(async()=>{
+    if(!pos.length||!tv)return;setLoading(l=>({...l,rebal:true}));setStatus("Calculating...");setError("");
+    try{const raw=await doFast([{role:"user",content:`Optimal weights. $${tv.toFixed(0)}+$${cash}=$${rebalPool.toFixed(0)}. Risk${sc?.total.toFixed(1)}/100. β=${sc?.wb.toFixed(2)}. Crypto${((sc?.crypto||0)*100).toFixed(1)}%.\n${JSON.stringify(pos.map(p=>({t:p.ticker,v:p.value.toFixed(0),w:((p.value/tv)*100).toFixed(1)+"%",ty:p.assetType,b:p.beta||1,s:p.sector})))}\ncrypto≤15%,no>20%,diversify. Sum=100. JSON:[{"ticker":"X","currentWeight":12.5,"targetWeight":10.0,"action":"TRIM"|"BUY"|"HOLD"|"SELL","rationale":"1 sentence"}]`}],"JSON array only.");
+      let parsed=pj(raw);const ws=parsed.reduce((s,p)=>s+(p.targetWeight||0),0);
+      if(Math.abs(ws-100)>0.5)parsed=parsed.map(p=>({...p,targetWeight:(p.targetWeight/ws)*100}));
+      parsed=parsed.map(p=>{const cv=pos.find(x=>x.ticker===p.ticker)?.value||0;const tv2=(p.targetWeight/100)*rebalPool;return{...p,targetValue:tv2,dollarChange:tv2-cv,curVal:cv};});
+      setRebal(parsed);setStatus("");
+    }catch(e){setError(e.message);setStatus("");}
+    setLoading(l=>({...l,rebal:false}));
+  },[pos,tv,sc,cash,rebalPool]);
+
+  const sendChat=useCallback(async()=>{
+    if(!chatInput.trim()||chatLoading)return;const msg=chatInput.trim();setChatInput("");
+    const next=[...chatMsgs,{role:"user",content:msg}];setChatMsgs(next);setChatLoading(true);
+    try{const raw=await doFast(next.map(m=>({role:m.role,content:m.content})),"You are an expert portfolio builder. Help users build portfolios. Explain WHY for each pick. Suggest tickers with allocation %. Be conversational.");
+      setChatMsgs(prev=>[...prev,{role:"assistant",content:raw}]);
+    }catch(e){setChatMsgs(prev=>[...prev,{role:"assistant",content:`Error: ${e.message}`}]);}
+    setChatLoading(false);
+  },[chatInput,chatMsgs,chatLoading]);
+
+  const TABS=[["portfolio","Holdings"],["risk","Risk"],["recommendations","AI Advice"],["rebalancing","Rebalance"],["calculator","Calculator"],["build","Build"]];
+
+  return(
+  <div style={{fontFamily:"'Poppins',sans-serif",background:"#0a0e1a",minHeight:"100vh",color:"#e2e8f0"}}>
+    {/* HEADER */}
+    <div style={{borderBottom:"1px solid #1e293b",padding:"0 24px"}}>
+      <div style={{maxWidth:1300,margin:"0 auto",display:"flex",alignItems:"center",justifyContent:"space-between",height:60}}>
+        <div style={{display:"flex",alignItems:"center",gap:12}}>
+          <div style={{width:34,height:34,background:"linear-gradient(135deg,#1d4ed8,#7c3aed)",borderRadius:8,display:"flex",alignItems:"center",justifyContent:"center"}}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>
+          </div>
+          <div style={{fontSize:17,fontWeight:600,color:"#fff"}}>Portfolio Analyzer</div>
+        </div>
+        <div style={{display:"flex",alignItems:"center",gap:16}}>
+          {sc&&<><div style={{textAlign:"right"}}><div style={{fontSize:9,color:"#94a3b8",fontWeight:500}}>Risk</div><div style={{fontSize:22,fontWeight:600,color:scColor}}>{sc.total.toFixed(1)}</div></div><div style={{width:1,height:32,background:"#1e293b"}}/></>}
+          {remaining!=null&&<div style={{fontSize:10,color:"#64748b"}}>{remaining} calls left today</div>}
+        </div>
+      </div>
+      <div style={{maxWidth:1300,margin:"0 auto",display:"flex",gap:2,overflowX:"auto"}}>
+        {TABS.map(([k,l])=><button key={k} onClick={()=>setTab(k)} style={{background:"none",border:"none",color:tab===k?"#3b82f6":"#94a3b8",fontFamily:"inherit",fontSize:13,fontWeight:tab===k?600:500,padding:"10px 18px",cursor:"pointer",borderBottom:tab===k?"2px solid #3b82f6":"2px solid transparent",whiteSpace:"nowrap"}}>{l}</button>)}
+      </div>
+    </div>
+
+    <div style={{maxWidth:1300,margin:"0 auto",padding:"20px 24px"}}>
+      {(status||Object.keys(fetching).length>0)&&<div style={{background:"#0f172a",border:"1px solid #1e3a5f",borderRadius:8,padding:"10px 14px",marginBottom:14}}>
+        <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:progress.total>0?8:0}}><div style={{width:7,height:7,borderRadius:"50%",background:"#3b82f6",animation:"pulse 2s infinite"}}/><span style={{fontSize:12,color:"#94a3b8"}}>{status||`Refreshing...`}</span></div>
+        {progress.total>0&&<div style={{height:5,background:"#1e293b",borderRadius:3,overflow:"hidden"}}><div style={{height:"100%",width:`${(progress.done/progress.total)*100}%`,background:"linear-gradient(90deg,#1d4ed8,#7c3aed)",borderRadius:3,transition:"width 0.3s"}}/></div>}
+      </div>}
+      {error&&<div style={{background:"#1c0f0f",border:"1px solid #7f1d1d",borderRadius:8,padding:"10px 14px",marginBottom:14,fontSize:12,color:"#fca5a5",wordBreak:"break-all"}}>⚠️ {error} <button onClick={()=>setError("")} style={{background:"none",border:"none",color:"#fca5a5",cursor:"pointer",marginLeft:8}}>✕</button></div>}
+
+      {/* ═══ PORTFOLIO ═══ */}
+      {tab==="portfolio"&&<div>
+        {hasData&&tv>0&&<div style={{...cd,marginBottom:16}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}><div style={ttl}>Allocation</div><select value={pieMode} onChange={e=>setPieMode(e.target.value)} style={sl}><option value="ticker">By Ticker</option><option value="sector">By Sector</option></select></div>
+          <div style={{display:"flex",alignItems:"center",gap:16}}>
+            <div style={{width:280,height:260}}><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={pieData} dataKey="value" cx="50%" cy="50%" innerRadius={55} outerRadius={105} paddingAngle={2} stroke="none">{pieData.map((d,i)=><Cell key={i} fill={d.color}/>)}</Pie><Tooltip content={<PT/>}/></PieChart></ResponsiveContainer></div>
+            <div style={{flex:1,display:"flex",flexWrap:"wrap",gap:"6px 16px"}}>{pieData.map((d,i)=><div key={i} style={{display:"flex",alignItems:"center",gap:6,minWidth:140}}><div style={{width:10,height:10,borderRadius:2,background:d.color,flexShrink:0}}/><span style={{fontSize:11,color:"#cbd5e1",fontWeight:500}}>{d.name}</span><span style={{fontSize:11,color:"#64748b",marginLeft:"auto"}}>{d.pct}%</span></div>)}</div>
+          </div>
+        </div>}
+        {tv>0&&<div style={{display:"grid",gridTemplateColumns:"repeat(5,1fr)",gap:10,marginBottom:16}}>
+          {[{l:"Total Value",v:`$${tv.toLocaleString("en-US",{maximumFractionDigits:0})}`,c:"#fff"},{l:"Total Cost",v:`$${tc.toLocaleString("en-US",{maximumFractionDigits:0})}`,c:"#94a3b8"},{l:"Gain / Loss",v:`${tv-tc>=0?"+":""}$${(tv-tc).toLocaleString("en-US",{maximumFractionDigits:0})}`,c:tv>=tc?"#22c55e":"#ef4444"},{l:"Div Yield",v:`${dy.toFixed(2)}%`,c:"#a78bfa"},{l:"Holdings",v:pos.length,c:"#fff"}].map(m=><div key={m.l} style={cd}><div style={lb}>{m.l}</div><div style={vl(m.c)}>{m.v}</div></div>)}
+        </div>}
+        <div style={cd}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+            <div style={{display:"flex",alignItems:"center",gap:12}}><div style={ttl}>Holdings</div>{hasData&&<span style={{fontSize:10,color:"#22c55e",fontWeight:500}}>✓ {Object.keys(enriched).length}</span>}</div>
+            <div style={{display:"flex",gap:6}}>
+              <button style={gh(true)} onClick={()=>setHoldings(h=>[...h,{id:nid.current++,ticker:"",shares:"",avgCost:""}])}>+ Add</button>
+              {hasData&&<button style={gh(!isBusy)} disabled={isBusy} onClick={liveAll}>{loading.live?`${progress.done}/${progress.total}`:"Live Refresh"}</button>}
+              <button style={bn(!isBusy&&validH.length>0)} disabled={isBusy||!validH.length} onClick={quickLoad}>{loading.fetch?"Loading...":"⚡ Quick Load"}</button>
+            </div>
+          </div>
+          <div style={{overflowX:"auto"}}>
+            <table style={{width:"100%",borderCollapse:"collapse"}}>
+              <thead><tr>{["Ticker","Name","Shares","Avg Cost","Price","Value","G/L%","Wt%","Type","Sector","β","Div",""].map(h=><th key={h} style={hd}>{h}</th>)}</tr></thead>
+              <tbody>{holdings.map(h=>{
+                const tk=cleanTicker(h.ticker),e=enriched[tk]||{},price=e.currentPrice||0,v2=price*parseFloat(h.shares||0);
+                const gl=h.avgCost&&price?((price-parseFloat(h.avgCost))/parseFloat(h.avgCost))*100:0;
+                const wt=tv?(v2/tv)*100:0,isCr=e.assetType==="Crypto",isF=!!fetching[tk],ld=!!e.currentPrice;
+                return<tr key={h.id} style={{background:isF?"rgba(59,130,246,.06)":isCr?"rgba(124,58,237,.05)":ld?"rgba(34,197,94,.02)":"transparent",transition:"background .4s"}}>
+                  <td style={ce}><input value={h.ticker} onChange={ev=>setHoldings(hs=>hs.map(x=>x.id===h.id?{...x,ticker:ev.target.value.toUpperCase()}:x))} placeholder="AAPL" style={{...ip,width:68,fontWeight:600,color:"#60a5fa"}}/></td>
+                  <td style={{...ce,color:"#94a3b8",fontSize:11}}>{isF?<span style={{color:"#3b82f6",animation:"pulse 1.5s infinite"}}>loading...</span>:e.companyName||"—"}</td>
+                  <td style={ce}><input value={h.shares} onChange={ev=>setHoldings(hs=>hs.map(x=>x.id===h.id?{...x,shares:ev.target.value}:x))} style={{...ip,width:60}}/></td>
+                  <td style={ce}><input value={h.avgCost} onChange={ev=>setHoldings(hs=>hs.map(x=>x.id===h.id?{...x,avgCost:ev.target.value}:x))} style={{...ip,width:74}}/></td>
+                  <td style={{...ce,color:"#fff",fontWeight:500}}>{price?`$${price.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2})}`:"–"}</td>
+                  <td style={{...ce,fontWeight:600,color:"#e2e8f0"}}>{v2?`$${v2.toLocaleString("en-US",{maximumFractionDigits:0})}`:"–"}</td>
+                  <td style={{...ce,color:gl>=0?"#22c55e":"#ef4444",fontWeight:500}}>{price&&h.avgCost?`${gl>=0?"+":""}${gl.toFixed(1)}%`:"–"}</td>
+                  <td style={{...ce,color:"#cbd5e1"}}>{wt?`${wt.toFixed(1)}%`:"–"}</td>
+                  <td style={ce}>{e.assetType?<span style={tg(isCr?"rgba(124,58,237,.2)":"rgba(59,130,246,.12)",isCr?"#a78bfa":"#60a5fa")}>{e.assetType}</span>:"–"}</td>
+                  <td style={{...ce,color:"#94a3b8",fontSize:11}}>{e.sector||"–"}</td>
+                  <td style={{...ce,color:"#e2e8f0"}}>{e.beta!=null?e.beta.toFixed(2):"–"}</td>
+                  <td style={{...ce,color:"#a78bfa"}}>{e.dividendYield!=null?`${e.dividendYield.toFixed(2)}%`:"–"}</td>
+                  <td style={{...ce,whiteSpace:"nowrap"}}>
+                    <button onClick={()=>{if(tk&&!isF)liveOne(tk);}} disabled={!tk||isF} style={{background:isF?"#1e3a5f":"#0f172a",color:isF?"#475569":"#3b82f6",border:"1px solid #1e3a5f",borderRadius:5,padding:"3px 7px",cursor:tk&&!isF?"pointer":"not-allowed",fontSize:11,animation:isF?"pulse 1s infinite":"none"}}>⟳</button>
+                    <button onClick={()=>setHoldings(hs=>hs.filter(x=>x.id!==h.id))} style={{background:"#7f1d1d",color:"#fca5a5",border:"none",borderRadius:5,padding:"3px 7px",cursor:"pointer",fontSize:11,marginLeft:4}}>✕</button>
+                  </td>
+                </tr>;
+              })}</tbody>
+            </table>
+          </div>
+        </div>
+      </div>}
+
+      {/* ═══ RISK ═══ */}
+      {tab==="risk"&&<div>{!sc?<div style={{...cd,textAlign:"center",padding:48,color:"#64748b"}}>Load data first.</div>:<>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 2fr",gap:14,marginBottom:14}}>
+          <div style={{...cd,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:6}}><div style={{fontSize:10,color:"#94a3b8",fontWeight:500}}>Risk Score</div><div style={{fontSize:60,fontWeight:700,color:scColor,lineHeight:1}}>{sc.total.toFixed(1)}</div><div style={{fontSize:10,color:"#64748b"}}>/100</div><span style={tg(scColor+"22",scColor)}>{scLabel}</span></div>
+          <div style={cd}><div style={ttl}>Score Breakdown</div><div style={{marginTop:14}}>{[{l:"Beta/Volatility",s:sc.s1,d:`β=${sc.wb.toFixed(3)}`},{l:"Concentration",s:sc.s2,d:`Top3=${(sc.top3*100).toFixed(1)}%`},{l:"Crypto",s:sc.s3,d:`${(sc.crypto*100).toFixed(1)}%`},{l:"Diversification",s:sc.s4,d:`${sc.n} holdings`},{l:"VaR",s:sc.s5,d:"99% 1-day"}].map(f=><div key={f.l} style={{marginBottom:10}}><div style={{display:"flex",justifyContent:"space-between",marginBottom:3}}><span style={{fontSize:11,color:"#cbd5e1",fontWeight:500}}>{f.l}</span><span style={{fontSize:11,color:"#fff",fontWeight:600}}>{f.s.toFixed(2)}<span style={{color:"#64748b",fontWeight:400}}>/20 — {f.d}</span></span></div><div style={{height:4,background:"#1e293b",borderRadius:2,overflow:"hidden"}}><div style={{height:"100%",width:`${(f.s/20)*100}%`,background:f.s<7?"#22c55e":f.s<14?"#f59e0b":"#ef4444",borderRadius:2}}/></div></div>)}</div></div>
+        </div>
+      </>}</div>}
+
+      {/* ═══ AI ADVICE ═══ */}
+      {tab==="recommendations"&&<div>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:18}}><div><div style={ttl}>AI Recommendations</div><div style={sb}>Uses 1 AI call</div></div><button style={bn(!loading.recs&&hasData&&pos.length>0)} disabled={loading.recs||!hasData||!pos.length} onClick={genRecs}>{loading.recs?"⟳ Analyzing...":"✦ Generate"}</button></div>
+        {!recs?<div style={{...cd,textAlign:"center",padding:52,color:"#64748b"}}>{hasData?"Click Generate":"Quick Load first"}</div>:<div style={{display:"grid",gap:10}}>
+          {recs.filter(r=>r.ticker==="PORTFOLIO").map((r,i)=><div key={i} style={{...cd,borderLeft:`3px solid ${AC[r.action]||"#64748b"}`}}><div style={{display:"flex",gap:6,alignItems:"center",marginBottom:8}}><span style={tg("#1e3a5f","#60a5fa")}>PORTFOLIO</span><span style={tg((AC[r.action]||"#64748b")+"22",AC[r.action]||"#64748b")}>{r.action}</span><span style={tg(r.priority==="HIGH"?"#7f1d1d":"#78350f",r.priority==="HIGH"?"#fca5a5":"#fde68a")}>{r.priority}</span></div><div style={{fontSize:13,fontWeight:600,color:"#fff",marginBottom:6}}>{r.headline}</div><div style={{fontSize:12,color:"#cbd5e1",marginBottom:8,lineHeight:1.6}}>{r.reasoning}</div><div style={{fontSize:11,color:"#60a5fa",background:"#0a0e1a",padding:"7px 10px",borderRadius:6,borderLeft:"2px solid #1d4ed8",fontWeight:500}}>→ {r.suggestedAction}</div></div>)}
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>{recs.filter(r=>r.ticker!=="PORTFOLIO").map((r,i)=><div key={i} style={{...cd,borderLeft:`3px solid ${AC[r.action]||"#64748b"}`}}><div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}><div style={{display:"flex",gap:6,alignItems:"center"}}><span style={{fontSize:15,fontWeight:700,color:"#60a5fa"}}>{r.ticker}</span><span style={tg((AC[r.action]||"#64748b")+"22",AC[r.action]||"#64748b")}>{r.action}</span></div><span style={tg(r.priority==="HIGH"?"#7f1d1d":"#78350f",r.priority==="HIGH"?"#fca5a5":"#fde68a")}>{r.priority}</span></div><div style={{fontSize:12,fontWeight:600,color:"#fff",marginBottom:4}}>{r.headline}</div><div style={{fontSize:11,color:"#94a3b8",marginBottom:8,lineHeight:1.6}}>{r.reasoning}</div><div style={{fontSize:10,color:"#60a5fa",background:"#0a0e1a",padding:"5px 8px",borderRadius:5,fontWeight:500}}>→ {r.suggestedAction}</div></div>)}</div>
+        </div>}
+      </div>}
+
+      {/* ═══ REBALANCE ═══ */}
+      {tab==="rebalancing"&&<div>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:18,gap:16}}>
+          <div><div style={ttl}>AI Rebalancing</div><div style={sb}>Target allocation with exact dollar amounts</div></div>
+          <div style={{display:"flex",gap:10,alignItems:"center"}}><div><div style={fl}>New Cash ($)</div><input value={cash} onChange={e=>setCash(e.target.value)} style={{...ip,width:110}}/></div><button style={{...bn(!loading.rebal&&hasData&&pos.length>0),marginTop:18}} disabled={loading.rebal||!hasData||!pos.length} onClick={genRebal}>{loading.rebal?"⟳ Working...":"✦ Generate Plan"}</button></div>
+        </div>
+        {!rebal?<div style={{...cd,textAlign:"center",padding:52,color:"#64748b"}}>{hasData?"Click Generate Plan":"Quick Load first"}</div>:<>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(5,1fr)",gap:10,marginBottom:16}}>
+            {[{l:"Total Pool",v:`$${rebalPool.toLocaleString("en-US",{maximumFractionDigits:0})}`,c:"#fff"},{l:"To Buy",v:`$${rebal.filter(r=>r.dollarChange>0).reduce((s,r)=>s+r.dollarChange,0).toLocaleString("en-US",{maximumFractionDigits:0})}`,c:"#22c55e"},{l:"To Sell",v:`$${Math.abs(rebal.filter(r=>r.dollarChange<0).reduce((s,r)=>s+r.dollarChange,0)).toLocaleString("en-US",{maximumFractionDigits:0})}`,c:"#ef4444"},{l:"Trim/Sell",v:`${rebal.filter(r=>r.action==="TRIM"||r.action==="SELL").length} pos`,c:"#f59e0b"},{l:"Buy/Add",v:`${rebal.filter(r=>r.action==="BUY"||r.action==="ADD").length} pos`,c:"#22c55e"}].map(m=><div key={m.l} style={cd}><div style={lb}>{m.l}</div><div style={vl(m.c)}>{m.v}</div></div>)}
+          </div>
+          <div style={cd}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}><div style={ttl}>Actions</div><div style={{fontSize:11,color:"#94a3b8"}}>${tv.toLocaleString("en-US",{maximumFractionDigits:0})} + ${(parseFloat(cash)||0).toLocaleString("en-US",{maximumFractionDigits:0})} = <strong style={{color:"#22c55e"}}>${rebalPool.toLocaleString("en-US",{maximumFractionDigits:0})}</strong></div></div>
+            <table style={{width:"100%",borderCollapse:"collapse"}}><thead><tr>{["Ticker","Current $","Cur%","Target%","Target $","Change $","Action","Why"].map(h=><th key={h} style={hd}>{h}</th>)}</tr></thead>
+              <tbody>{rebal.sort((a,b)=>Math.abs(b.dollarChange)-Math.abs(a.dollarChange)).map((r,i)=><tr key={i}><td style={{...ce,color:"#60a5fa",fontWeight:600}}>{r.ticker}</td><td style={{...ce,color:"#cbd5e1"}}>${(r.curVal||0).toLocaleString("en-US",{maximumFractionDigits:0})}</td><td style={{...ce,color:"#94a3b8"}}>{(r.currentWeight||0).toFixed(1)}%</td><td style={{...ce,color:"#fff",fontWeight:600}}>{(r.targetWeight||0).toFixed(1)}%</td><td style={{...ce,color:"#fff",fontWeight:600}}>${(r.targetValue||0).toLocaleString("en-US",{maximumFractionDigits:0})}</td><td style={{...ce,color:r.dollarChange>=0?"#22c55e":"#ef4444",fontWeight:600}}>{r.dollarChange>=0?"▲ +":"▼ "}${Math.abs(r.dollarChange).toLocaleString("en-US",{maximumFractionDigits:0})}</td><td style={ce}><span style={tg((AC[r.action]||"#64748b")+"22",AC[r.action]||"#64748b")}>{r.action}</span></td><td style={{...ce,color:"#94a3b8",fontSize:11}}>{r.rationale}</td></tr>)}</tbody>
+            </table>
+          </div>
+        </>}
+      </div>}
+
+      {/* ═══ CALCULATOR ═══ */}
+      {tab==="calculator"&&<div>
+        <div style={ttl}>Growth Calculator</div><div style={{...sb,marginBottom:18}}>Compound monthly contributions at a fixed return</div>
+        <div style={{...cd,marginBottom:16,display:"flex",gap:20,alignItems:"flex-end",flexWrap:"wrap"}}>
+          <div><div style={fl}>Starting</div><div style={{fontSize:16,fontWeight:600,color:"#fff"}}>${startVal.toLocaleString("en-US",{maximumFractionDigits:0})}</div></div>
+          <div><div style={fl}>Monthly ($)</div><input value={calcMonthly} onChange={e=>setCalcMonthly(e.target.value)} style={{...ip,width:120}}/></div>
+          <div><div style={fl}>Return (%/yr)</div><input value={calcReturn} onChange={e=>setCalcReturn(e.target.value)} style={{...ip,width:100}}/></div>
+          <div><div style={fl}>Horizon</div><select value={calcYears} onChange={e=>setCalcYears(e.target.value)} style={sl}>{[1,2,3,5,7,10,15,20,25,30].map(y=><option key={y} value={y}>{y} yrs</option>)}</select></div>
+        </div>
+        {proj&&<>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(5,1fr)",gap:10,marginBottom:16}}>
+            {[{l:"Starting",v:`$${startVal.toLocaleString("en-US",{maximumFractionDigits:0})}`,c:"#fff"},{l:`${cY}yr Value`,v:`$${proj.final.portfolio.toLocaleString()}`,c:"#22c55e"},{l:"Contributed",v:`$${proj.final.contributed.toLocaleString()}`,c:"#3b82f6"},{l:"Gains",v:`$${proj.final.gains.toLocaleString()}`,c:"#a78bfa"},{l:"Growth",v:`${(proj.final.portfolio/startVal).toFixed(1)}x`,c:"#f59e0b"}].map(m=><div key={m.l} style={cd}><div style={lb}>{m.l}</div><div style={vl(m.c)}>{m.v}</div></div>)}
+          </div>
+          <div style={{...cd,marginBottom:16}}><div style={ttl}>Projected Growth</div><div style={{height:320,marginTop:16}}><ResponsiveContainer width="100%" height="100%"><AreaChart data={proj.data.filter((d,i)=>i===0||i===proj.data.length-1||d.month%(cY<=5?3:6)===0)}><defs><linearGradient id="gP" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#22c55e" stopOpacity={0.3}/><stop offset="100%" stopColor="#22c55e" stopOpacity={0}/></linearGradient><linearGradient id="gC" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#3b82f6" stopOpacity={0.2}/><stop offset="100%" stopColor="#3b82f6" stopOpacity={0}/></linearGradient></defs><CartesianGrid strokeDasharray="3 3" stroke="#1e293b"/><XAxis dataKey="label" tick={{fill:"#64748b",fontSize:10}} interval="preserveStartEnd"/><YAxis tick={{fill:"#64748b",fontSize:10}} tickFormatter={v=>v>=1e6?`$${(v/1e6).toFixed(1)}M`:`$${(v/1e3).toFixed(0)}k`}/><Tooltip contentStyle={{background:"#1e293b",border:"1px solid #334155",borderRadius:8,fontSize:12}} formatter={(v,n)=>[`$${v.toLocaleString()}`,n==="portfolio"?"Portfolio":"Contributed"]}/><Area type="monotone" dataKey="contributed" stroke="#3b82f6" fill="url(#gC)" strokeWidth={2}/><Area type="monotone" dataKey="portfolio" stroke="#22c55e" fill="url(#gP)" strokeWidth={2}/></AreaChart></ResponsiveContainer></div></div>
+          <div style={cd}><div style={ttl}>Year-by-Year</div><table style={{width:"100%",borderCollapse:"collapse",marginTop:12}}><thead><tr>{["Year","Portfolio","Contributed","Gains","Year's Gain"].map(h=><th key={h} style={hd}>{h}</th>)}</tr></thead><tbody>{proj.data.filter(d=>d.month>0&&d.month%12===0).map((d,i,arr)=>{const pg=i>0?arr[i-1].gains:0;return<tr key={i}><td style={{...ce,color:"#fff",fontWeight:600}}>Year {d.month/12}</td><td style={{...ce,color:"#22c55e",fontWeight:600}}>${d.portfolio.toLocaleString()}</td><td style={{...ce,color:"#3b82f6"}}>${d.contributed.toLocaleString()}</td><td style={{...ce,color:"#a78bfa"}}>${d.gains.toLocaleString()}</td><td style={{...ce,color:"#22c55e"}}>+${(d.gains-pg).toLocaleString()}</td></tr>;})}</tbody></table></div>
+        </>}
+      </div>}
+
+      {/* ═══ BUILD ═══ */}
+      {tab==="build"&&<div>
+        <div style={ttl}>Portfolio Builder</div><div style={{...sb,marginBottom:18}}>Describe your goals and refine with follow-ups. 1 AI call per message.</div>
+        <div style={{...cd,display:"flex",flexDirection:"column",height:"calc(100vh - 220px)",minHeight:400}}>
+          <div style={{flex:1,overflowY:"auto",marginBottom:12}}>
+            {chatMsgs.length===0&&<div style={{textAlign:"center",padding:"60px 20px",color:"#475569"}}><div style={{fontSize:14,fontWeight:600,color:"#64748b",marginBottom:8}}>Start a conversation</div><div style={{fontSize:12,color:"#475569",maxWidth:420,margin:"0 auto",lineHeight:1.6}}>Try: "Build a growth portfolio, $50k, moderate risk, 10yr horizon"</div></div>}
+            {chatMsgs.map((m,i)=><div key={i} style={{display:"flex",justifyContent:m.role==="user"?"flex-end":"flex-start",marginBottom:10}}><div style={{maxWidth:"80%",padding:"10px 14px",borderRadius:12,background:m.role==="user"?"#1d4ed8":"#1e293b",color:m.role==="user"?"#fff":"#e2e8f0",fontSize:13,lineHeight:1.7,whiteSpace:"pre-wrap",borderBottomRightRadius:m.role==="user"?4:12,borderBottomLeftRadius:m.role==="user"?12:4}}>{m.content}</div></div>)}
+            {chatLoading&&<div style={{display:"flex",marginBottom:10}}><div style={{background:"#1e293b",padding:"10px 14px",borderRadius:12,borderBottomLeftRadius:4,display:"flex",gap:4}}>{[0,1,2].map(i=><div key={i} style={{width:6,height:6,borderRadius:"50%",background:"#3b82f6",animation:`pulse 1.4s ease-in-out ${i*0.2}s infinite`}}/>)}</div></div>}
+            <div ref={chatEnd}/>
+          </div>
+          <div style={{display:"flex",gap:8}}>
+            <input value={chatInput} onChange={e=>setChatInput(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();sendChat();}}} placeholder="Describe your ideal portfolio..." style={{...ip,flex:1,padding:"12px 14px",fontSize:13,borderRadius:10}}/>
+            <button onClick={sendChat} disabled={chatLoading||!chatInput.trim()} style={{...bn(!chatLoading&&chatInput.trim()),borderRadius:10,padding:"12px 20px"}}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>}
+    </div>
+  </div>);
+}
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
